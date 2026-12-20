@@ -2,6 +2,10 @@
 
 **novel-scribe** is an advanced AI-powered tool designed to standardize and refine translated web novels. It automates the process of extracting chapters, generating a "Novel Bible" for consistency, and rewriting text to ensure uniform character names, locations, and phrasing.
 
+
+## Problem Statement
+
+Processing book-length documents with LLMs breaks cross-chapter entity and terminology consistency once context exceeds the model window (e.g., character names, places, and glossary terms drift across chunks). `novel-scribe` solves this with a ChromaDB + keyword Hybrid RAG glossary ("Novel Bible") and batched NER validation.
 ## 🚀 Features
 
 - **Multi-Format Ingestion**: Supports extraction of chapters from both `.epub` and `.pdf` files.
@@ -71,3 +75,5 @@ python main.py process --input path/to/your/novel.epub --workers 10
 
 ## 📄 License
 MIT License. Created for the web novel translation community.
+
+*Usage notice: Designed for personal archives, authorized translations, and public-domain works (e.g., Project Gutenberg).*
