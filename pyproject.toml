@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "novel-scribe"
+version = "0.1.0"
+description = "Long-form web novel translation standardizer using Hybrid RAG and GLiNER validation"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+    "ebooklib>=0.18",
+    "pymupdf>=1.24.0",
+    "sentence-transformers>=2.6.0",
+    "reportlab>=4.0.0",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "python-dotenv>=1.0.0",
+    "openai>=1.30.0",
+    "gliner>=0.2.0",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=5.0.0",
+    "scikit-learn>=1.4.0",
+    "numpy>=1.26.0",
+    "chromadb>=0.5.0",
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+novel-scribe = "main:app"
+
+[tool.setuptools]
+py-modules = ["main"]
+packages = ["bible", "chunker", "merger", "parser", "rewriter", "utils", "validator"]
+
+[tool.ruff]
+line-length = 120

@@ -1,19 +1,34 @@
 """
-Novel-Scribe Core Pipeline & Entity Standardization Test Suite
-Validates:
-- Sliding-window text chunking with token overlap and boundary tracking
-- Progress persistence and multi-stage checkpoint recovery
-- Novel Bible entity canonicalization and variant clustering
-- Sensitivity replacement mappings (anonymization of real-world entities)
-- Multi-chapter text merging and output structure
+Novel-Scribe Core Pipeline & Entity Standardization Test Suite.
+Validates chunking, progress checkpoints, real clusterer/parser/merger/rewriter
+modules (with mocked external clients/heavy dependencies), and sensitivity logic.
 """
 
-import unittest
+import importlib
 import os
-import json
-import tempfile
 import re
-from chunker.chunker import chunk_text, load_progress, save_progress
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+def _import_with_stubs(module_name: str, stubs: dict):
+    """Import or reload a module while temporarily injecting lightweight stubs."""
+    with patch.dict(sys.modules, stubs):
+        if module_name in sys.modules:
+            return importlib.reload(sys.modules[module_name])
+        return importlib.import_module(module_name)
+
+
+class _ConsoleStub:
+    def __init__(self):
+        self.messages = []
+
+    def print(self, msg):
+        self.messages.append(msg)
 
 
 class TestNovelScribePipeline(unittest.TestCase):
@@ -27,144 +42,238 @@ class TestNovelScribePipeline(unittest.TestCase):
 
     def test_chunking_with_overlap(self):
         """Chunker must split text into overlapping windows without dropping words."""
-        # Use small chunk_size=10, overlap=3 for testing
-        words = self.sample_story.split()
+        from chunker.chunker import chunk_text
+
         chunks = chunk_text(self.sample_story, chapter_num=1, chunk_size=10, overlap=3)
-        
         self.assertGreater(len(chunks), 1)
-        # Verify first chunk
         self.assertEqual(chunks[0]["chapter_num"], 1)
         self.assertEqual(chunks[0]["chunk_index"], 0)
         self.assertEqual(chunks[0]["status"], "pending")
         self.assertGreater(chunks[0]["token_count"], 0)
-        
-        # Verify overlap between consecutive chunks
+
         c0_words = chunks[0]["content"].split()
         c1_words = chunks[1]["content"].split()
-        overlap_slice_c0 = c0_words[-3:]
-        overlap_slice_c1 = c1_words[:3]
-        self.assertEqual(overlap_slice_c0, overlap_slice_c1)
+        self.assertEqual(c0_words[-3:], c1_words[:3])
 
     def test_progress_persistence_and_checkpoint_resume(self):
         """Pipeline must persist stage states and resume accurately from disk."""
+        from chunker.chunker import load_progress, save_progress
+
         with tempfile.TemporaryDirectory() as tmpdir:
             progress_path = os.path.join(tmpdir, "progress.json")
-            
-            # Initial state
             p1 = load_progress(progress_path)
             self.assertEqual(p1["master_status"], "initialized")
             self.assertEqual(p1["chunks"], [])
-            
-            # Update state to chunking_done
+
             p1["master_status"] = "chunking_done"
             p1["chunks"] = [{"id": 1, "status": "done"}]
             save_progress(p1, progress_path)
-            
-            # Reload from disk
+
             p2 = load_progress(progress_path)
             self.assertEqual(p2["master_status"], "chunking_done")
             self.assertEqual(len(p2["chunks"]), 1)
             self.assertEqual(p2["chunks"][0]["status"], "done")
 
-    def test_entity_canonicalization_and_clustering(self):
-        """Variant spellings of character names must cluster into canonical records."""
-        raw_variants = [
-            {"name": "Lin Dong", "role": "Protagonist"},
-            {"name": "Lin-Dong", "role": "Main character"},
-            {"name": "Lindong", "role": "Cultivator"}
+    def test_bible_clusterer_module(self):
+        """Real BibleClusterer clusters similar embeddings and consolidates fields."""
+        stub_nvidia = types.ModuleType("utils.nvidia_client")
+        stub_nvidia.NvidiaNIMClient = object
+
+        stub_np = types.ModuleType("numpy")
+        stub_np.array = lambda x: x
+
+        class _FakeClustering:
+            def __init__(self, n_clusters=None, distance_threshold=0.15, metric="cosine", linkage="average"):
+                self.distance_threshold = distance_threshold
+
+            def fit_predict(self, embeddings):
+                return [0 if vec[0] > 0.5 else 1 for vec in embeddings]
+
+        stub_sklearn = types.ModuleType("sklearn")
+        stub_cluster = types.ModuleType("sklearn.cluster")
+        stub_cluster.AgglomerativeClustering = _FakeClustering
+        stub_metrics = types.ModuleType("sklearn.metrics")
+        stub_pairwise = types.ModuleType("sklearn.metrics.pairwise")
+        stub_pairwise.cosine_similarity = lambda a, b=None: a
+
+        clusterer_mod = _import_with_stubs(
+            "bible.clusterer",
+            {
+                "utils.nvidia_client": stub_nvidia,
+                "numpy": stub_np,
+                "sklearn": stub_sklearn,
+                "sklearn.cluster": stub_cluster,
+                "sklearn.metrics": stub_metrics,
+                "sklearn.metrics.pairwise": stub_pairwise,
+            },
+        )
+
+        class _EmbedClient:
+            def get_embeddings(self, names):
+                return [[1.0, 0.0] if "lin" in n.lower() else [0.0, 1.0] for n in names]
+
+        clusterer = clusterer_mod.BibleClusterer(_EmbedClient())
+        self.assertEqual(clusterer.cluster_names([]), {})
+
+        raw = [
+            {
+                "characters": [{"name": "Lin Dong", "variants": ["Lin-Dong", "Elder Zhou"]}],
+                "locations": ["Qingyang Town"],
+                "ranks": ["Earth Yuan"],
+                "sects": ["Lin Clan"],
+            }
         ]
-        
-        # Canonicalization heuristic: normalize whitespace and hyphens
-        def canonical_key(name: str) -> str:
-            return re.sub(r"[^a-zA-Z0-9]", "", name).lower()
+        bible = clusterer.consolidate_bible(raw)
+        canonicals = {c["canonical"] for c in bible["characters"]}
+        self.assertEqual(canonicals, {"Lin Dong", "Elder Zhou"})
+        self.assertEqual(bible["locations"], ["Qingyang Town"])
+        self.assertEqual(bible["ranks"], ["Earth Yuan"])
+        self.assertEqual(bible["sects"], ["Lin Clan"])
 
-        cluster_map = {}
-        for item in raw_variants:
-            key = canonical_key(item["name"])
-            if key not in cluster_map:
-                cluster_map[key] = {
-                    "primary_name": item["name"],
-                    "variants": set()
-                }
-            cluster_map[key]["variants"].add(item["name"])
+    def test_epub_parser_zipfile_fallback(self):
+        """Real extract_epub_chapters falls back to zipfile when ebooklib fails."""
+        stub_ebooklib = types.ModuleType("ebooklib")
+        stub_ebooklib.ITEM_DOCUMENT = 9
+        stub_epub = types.ModuleType("ebooklib.epub")
 
-        self.assertEqual(len(cluster_map), 1)
-        record = list(cluster_map.values())[0]
-        self.assertEqual(record["primary_name"], "Lin Dong")
-        self.assertIn("Lin-Dong", record["variants"])
-        self.assertIn("Lindong", record["variants"])
+        def _fail_read(_path):
+            raise RuntimeError("malformed epub")
+
+        stub_epub.read_epub = _fail_read
+        stub_ebooklib.epub = stub_epub
+
+        stub_bs4 = types.ModuleType("bs4")
+
+        class _MiniSoup:
+            def __init__(self, content, _parser):
+                self._text = re.sub(r"<[^>]+>", " ", content.decode("utf-8"))
+
+            def __call__(self, _tags):
+                return []
+
+            def get_text(self):
+                return self._text
+
+        stub_bs4.BeautifulSoup = _MiniSoup
+
+        epub_mod = _import_with_stubs(
+            "parser.epub_parser",
+            {"ebooklib": stub_ebooklib, "ebooklib.epub": stub_epub, "bs4": stub_bs4},
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            epub_path = os.path.join(tmpdir, "sample.epub")
+            out_dir = os.path.join(tmpdir, "raw")
+            body = "<html><body><p>" + ("Lin Dong trained steadily. " * 10) + "</p></body></html>"
+            with zipfile.ZipFile(epub_path, "w") as zf:
+                zf.writestr("OEBPS/toc.xhtml", "<html><body>nav</body></html>")
+                zf.writestr("OEBPS/ch01.xhtml", body)
+            count = epub_mod.extract_epub_chapters(epub_path, out_dir)
+            self.assertEqual(count, 1)
+            self.assertTrue(os.path.exists(os.path.join(out_dir, "chapter_0001.txt")))
+
+    def test_pdf_parser_module(self):
+        """Real extract_pdf_chapters splits text on Chapter headers and writes preface."""
+        class _FakePage:
+            def __init__(self, text):
+                self._text = text
+
+            def get_text(self):
+                return self._text
+
+        stub_fitz = types.ModuleType("fitz")
+        preface = "A" * 120
+        ch1 = "Opening scene in Qingyang Town."
+        stub_fitz.open = lambda _p: [_FakePage(f"{preface}\nChapter 1\n{ch1}\nChapter 2\nSecond battle begins.")]
+
+        pdf_mod = _import_with_stubs("parser.pdf_parser", {"fitz": stub_fitz})
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = os.path.join(tmpdir, "raw")
+            count = pdf_mod.extract_pdf_chapters("dummy.pdf", out_dir)
+            self.assertEqual(count, 3)
+            self.assertTrue(os.path.exists(os.path.join(out_dir, "chapter_0001_preface.txt")))
+            with open(os.path.join(out_dir, "chapter_0002.txt"), "r", encoding="utf-8") as fh:
+                self.assertIn("Chapter 1", fh.read())
+
+    def test_merger_module(self):
+        """Real NovelMerger stitches chapter chunks into TXT and invokes PDF builder."""
+        built = {}
+        stub_reportlab = types.ModuleType("reportlab")
+        stub_lib = types.ModuleType("reportlab.lib")
+        stub_pagesizes = types.ModuleType("reportlab.lib.pagesizes")
+        stub_pagesizes.letter = (612, 792)
+        stub_styles = types.ModuleType("reportlab.lib.styles")
+        stub_styles.getSampleStyleSheet = lambda: {"Heading1": "H1", "Normal": "N"}
+        stub_platypus = types.ModuleType("reportlab.platypus")
+
+        class _FakeDoc:
+            def __init__(self, path, pagesize=None):
+                built["path"] = path
+
+            def build(self, elements):
+                built["count"] = len(elements)
+
+        stub_platypus.SimpleDocTemplate = _FakeDoc
+        stub_platypus.Paragraph = lambda text, style: (style, text)
+        stub_platypus.Spacer = lambda w, h: ("SPACER", w, h)
+
+        merger_mod = _import_with_stubs(
+            "merger.merger",
+            {
+                "reportlab": stub_reportlab,
+                "reportlab.lib": stub_lib,
+                "reportlab.lib.pagesizes": stub_pagesizes,
+                "reportlab.lib.styles": stub_styles,
+                "reportlab.platypus": stub_platypus,
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ch1_dir = os.path.join(tmpdir, "rewritten", "chapter_0001")
+            os.makedirs(ch1_dir, exist_ok=True)
+            with open(os.path.join(ch1_dir, "chunk_0000.txt"), "w", encoding="utf-8") as fh:
+                fh.write("Lin Dong opened his eyes.")
+            with open(os.path.join(ch1_dir, "chunk_0001.txt"), "w", encoding="utf-8") as fh:
+                fh.write("The talisman glowed brightly.")
+
+            out_txt = os.path.join(tmpdir, "novel_cleaned.txt")
+            out_pdf = os.path.join(tmpdir, "novel_cleaned.pdf")
+            count = merger_mod.NovelMerger(_ConsoleStub()).merge_chapters(
+                os.path.join(tmpdir, "rewritten"), out_txt, out_pdf
+            )
+            self.assertEqual(count, 1)
+            with open(out_txt, "r", encoding="utf-8") as fh:
+                merged = fh.read()
+            self.assertIn("Chapter 1", merged)
+            self.assertIn("Lin Dong opened his eyes.", merged)
+            self.assertIn("The talisman glowed brightly.", merged)
+            self.assertEqual(built["path"], out_pdf)
+            self.assertGreaterEqual(built["count"], 4)
 
     def test_sensitivity_replacement_mapping(self):
         """Sensitivity dictionary safely replaces real-world entities with fantasy equivalents."""
         sensitivity_map = {
             "China": "Celestial Empire",
             "Beijing": "Capital Citadel",
-            "Great Yan Empire": "Great Solar Dynasty"
+            "Great Yan Empire": "Great Solar Dynasty",
         }
-        
         text = "From Beijing to the provinces of China, news spread across the Great Yan Empire."
         for real_entity, fantasy_entity in sensitivity_map.items():
-            pattern = re.compile(rf"\b{re.escape(real_entity)}\b")
-            text = pattern.sub(fantasy_entity, text)
-            
+            text = re.compile(rf"\b{re.escape(real_entity)}\b").sub(fantasy_entity, text)
         self.assertNotIn("China", text)
         self.assertNotIn("Beijing", text)
         self.assertIn("Celestial Empire", text)
         self.assertIn("Capital Citadel", text)
         self.assertIn("Great Solar Dynasty", text)
 
-    def test_chapter_merger_logic(self):
-        """Verify sequential chapter stitching and file output generation."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            rewritten_dir = os.path.join(tmpdir, "rewritten")
-            ch1_dir = os.path.join(rewritten_dir, "chapter_0001")
-            os.makedirs(ch1_dir, exist_ok=True)
-            
-            with open(os.path.join(ch1_dir, "chunk_0000.txt"), "w", encoding="utf-8") as f:
-                f.write("Chapter 1: The Awakening.\nLin Dong opened his eyes.")
-            with open(os.path.join(ch1_dir, "chunk_0001.txt"), "w", encoding="utf-8") as f:
-                f.write("The talisman glowed brightly.")
-                
-            out_txt = os.path.join(tmpdir, "novel_cleaned.txt")
-            
-            # Merge text directly
-            full_text = ""
-            for fname in sorted(os.listdir(ch1_dir)):
-                with open(os.path.join(ch1_dir, fname), "r", encoding="utf-8") as cf:
-                    full_text += cf.read().strip() + "\n\n"
-                    
-            with open(out_txt, "w", encoding="utf-8") as f:
-                f.write(full_text)
-                
-            self.assertTrue(os.path.exists(out_txt))
-            with open(out_txt, "r", encoding="utf-8") as f:
-                content = f.read()
-            self.assertIn("Chapter 1: The Awakening", content)
-            self.assertIn("The talisman glowed brightly", content)
-
     def test_rewriter_module_success_and_error_handling(self):
         """Import real NovelRewriter with mocked client and verify rewrite_chunk behavior."""
-        import sys
-        import types
-        from unittest.mock import patch
-
         stub_nvidia = types.ModuleType("utils.nvidia_client")
         stub_nvidia.NvidiaNIMClient = object
-        with patch.dict(sys.modules, {"utils.nvidia_client": stub_nvidia}):
-            import importlib
-            import rewriter.rewriter as rw_mod
-            importlib.reload(rw_mod)
-
-        class _ConsoleStub:
-            def __init__(self):
-                self.messages = []
-
-            def print(self, msg):
-                self.messages.append(msg)
+        rw_mod = _import_with_stubs("rewriter.rewriter", {"utils.nvidia_client": stub_nvidia})
 
         msg = types.SimpleNamespace(content="Rewritten chapter text.")
-        choice = types.SimpleNamespace(message=msg)
-        resp = types.SimpleNamespace(choices=[choice])
+        resp = types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])
 
         class _OkClient:
             def __init__(self):
@@ -194,10 +303,13 @@ class TestNovelScribePipeline(unittest.TestCase):
 
         console_ok = _ConsoleStub()
         rw_ok = rw_mod.NovelRewriter(_OkClient(), bible, console_ok)
-        self.assertEqual(rw_ok.search_keywords_local(chunk["content"]), [
-            "Character: Lin Dong (Variants: Lin-Dong)",
-            "Location: Qingyang Town",
-        ])
+        self.assertEqual(
+            rw_ok.search_keywords_local(chunk["content"]),
+            [
+                "Character: Lin Dong (Variants: Lin-Dong)",
+                "Location: Qingyang Town",
+            ],
+        )
         self.assertEqual(rw_ok.rewrite_chunk(chunk), "Rewritten chapter text.")
         self.assertEqual(console_ok.messages, [])
 

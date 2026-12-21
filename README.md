@@ -9,8 +9,8 @@ Processing book-length documents with LLMs breaks cross-chapter entity and termi
 ## 🚀 Features
 
 - **Multi-Format Ingestion**: Supports extraction of chapters from both `.epub` and `.pdf` files.
-- **Massively Parallel Processing**: stage-based multithreaded rewriting for up to 10x faster completion.
-- **Hybrid RAG (Vector + Keyword)**: Combines ChromaDB vector search with exact keyword matching for 100% terminology consistency.
+- **Parallel Processing**: Stage-based multithreaded rewriting (`--workers`) to speed up chapter-batch throughput (actual speedup depends on API rate limits).
+- **Hybrid RAG (Vector + Keyword)**: Combines ChromaDB vector search with exact keyword matching to improve cross-chapter terminology consistency.
 - **AI-Generated Novel Bible**: Automatically identifies and clusters characters, locations, and organizations using NVIDIA NIM models.
 - **GPU-Accelerated Validation**: Uses Named Entity Recognition (GLiNER) with CUDA batch-processing to find inconsistencies.
 - **Anonymization Layer**: Automatically neutralizes real-world geographic and political references into fictional counterparts.
@@ -25,18 +25,22 @@ Processing book-length documents with LLMs breaks cross-chapter entity and termi
    cd novel-scribe
    ```
 
-2. **Quick Start (Windows)**:
+2. **Quick Start (Windows or `uv`)**:
    Run the automated setup script to create a virtual environment and install dependencies:
    ```bash
    ./setup.bat
    ```
+   Or using `uv` with the locked environment:
+   ```bash
+   uv sync
+   uv run novel-scribe --help
+   ```
 
 3. **GPU Acceleration (Recommended)**:
-   To leverage your NVIDIA GPU for entity recognition and embeddings:
+   Install a PyTorch CUDA wheel matching your Python version and CUDA toolkit (for example, `cu126` on supported Python 3.10–3.12 builds):
    ```bash
    pip install torch --index-url https://download.pytorch.org/whl/cu126 --force-reinstall
    ```
-   *(Note: Use `cu126` for Python 3.14 on Windows.)*
 
 ---
 
