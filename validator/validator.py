@@ -1,3 +1,4 @@
+import os
 import torch
 from gliner import GLiNER
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
