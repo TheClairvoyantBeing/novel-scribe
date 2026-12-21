@@ -110,12 +110,3 @@ class NovelRewriter:
         except Exception as e:
             self.console.print(f"[red]Error rewriting chunk {chunk['chunk_index']}: {e}[/red]")
             return None
-            response = self.client.client.chat.completions.create(
-                model=model,
-                messages=[{"role": "system", "content": "You are a professional editor specialized in web novel standardization."}, {"role": "user", "content": prompt}],
-                temperature=0.3
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            self.console.print(f"[red]Error rewriting chunk {chunk['chunk_index']}: {e}[/red]")
-            return None

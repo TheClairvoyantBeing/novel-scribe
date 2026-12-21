@@ -75,7 +75,12 @@ def process(
             
             for filename in chapter_files:
                 chapter_path = os.path.join(raw_dir, filename)
-                chapter_num = int(re.search(r'(\d+)', filename).group(1))
+                match = re.search(r'(\d+)', filename)
+                if not match:
+                    console.print(f"[yellow]Skipping chapter file without numeric index: {filename}[/yellow]")
+                    p.update(task, advance=1)
+                    continue
+                chapter_num = int(match.group(1))
                 
                 with open(chapter_path, 'r', encoding='utf-8') as f:
                     content = f.read()

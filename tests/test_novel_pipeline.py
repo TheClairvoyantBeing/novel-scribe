@@ -142,6 +142,71 @@ class TestNovelScribePipeline(unittest.TestCase):
             self.assertIn("Chapter 1: The Awakening", content)
             self.assertIn("The talisman glowed brightly", content)
 
+    def test_rewriter_module_success_and_error_handling(self):
+        """Import real NovelRewriter with mocked client and verify rewrite_chunk behavior."""
+        import sys
+        import types
+        from unittest.mock import patch
+
+        stub_nvidia = types.ModuleType("utils.nvidia_client")
+        stub_nvidia.NvidiaNIMClient = object
+        with patch.dict(sys.modules, {"utils.nvidia_client": stub_nvidia}):
+            import importlib
+            import rewriter.rewriter as rw_mod
+            importlib.reload(rw_mod)
+
+        class _ConsoleStub:
+            def __init__(self):
+                self.messages = []
+
+            def print(self, msg):
+                self.messages.append(msg)
+
+        msg = types.SimpleNamespace(content="Rewritten chapter text.")
+        choice = types.SimpleNamespace(message=msg)
+        resp = types.SimpleNamespace(choices=[choice])
+
+        class _OkClient:
+            def __init__(self):
+                self.client = types.SimpleNamespace(
+                    chat=types.SimpleNamespace(
+                        completions=types.SimpleNamespace(create=lambda **kw: resp)
+                    )
+                )
+
+        class _FailClient:
+            def __init__(self):
+                def _boom(**kw):
+                    raise RuntimeError("API unavailable")
+
+                self.client = types.SimpleNamespace(
+                    chat=types.SimpleNamespace(
+                        completions=types.SimpleNamespace(create=_boom)
+                    )
+                )
+
+        bible = {
+            "characters": [{"canonical": "Lin Dong", "variants": ["Lin-Dong"]}],
+            "locations": ["Qingyang Town"],
+            "sects": [],
+        }
+        chunk = {"chunk_index": 0, "token_count": 20, "content": "Lin Dong visited Qingyang Town."}
+
+        console_ok = _ConsoleStub()
+        rw_ok = rw_mod.NovelRewriter(_OkClient(), bible, console_ok)
+        self.assertEqual(rw_ok.search_keywords_local(chunk["content"]), [
+            "Character: Lin Dong (Variants: Lin-Dong)",
+            "Location: Qingyang Town",
+        ])
+        self.assertEqual(rw_ok.rewrite_chunk(chunk), "Rewritten chapter text.")
+        self.assertEqual(console_ok.messages, [])
+
+        console_err = _ConsoleStub()
+        rw_err = rw_mod.NovelRewriter(_FailClient(), bible, console_err)
+        self.assertIsNone(rw_err.rewrite_chunk(chunk))
+        self.assertEqual(len(console_err.messages), 1)
+        self.assertIn("API unavailable", console_err.messages[0])
+
 
 if __name__ == "__main__":
     unittest.main()
