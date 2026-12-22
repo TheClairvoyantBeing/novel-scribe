@@ -1,6 +1,8 @@
-import fitz  # PyMuPDF
 import os
 import re
+
+import fitz  # PyMuPDF
+
 
 def extract_pdf_chapters(pdf_path, output_dir):
     """
@@ -10,17 +12,17 @@ def extract_pdf_chapters(pdf_path, output_dir):
     full_text = ""
     for page in doc:
         full_text += page.get_text()
-        
+
     # Heuristic for chapter detection
     # Looks for "Chapter X", "第X章", or "Chapter Name" patterns
     # This is a basic implementation; might need refinement based on actual samples.
     chapter_pattern = re.compile(r'(Chapter\s+\d+|第\d+章)', re.IGNORECASE)
-    
+
     splits = chapter_pattern.split(full_text)
-    
+
     if not os.path.exists(output_dir):
         os.makedirs(output_dir)
-        
+
     chapter_count = 0
     # The first element might be front matter before the first chapter title
     if splits and not chapter_pattern.match(splits[0]):
@@ -36,12 +38,12 @@ def extract_pdf_chapters(pdf_path, output_dir):
         if i + 1 < len(splits):
             title = splits[i].strip()
             content = splits[i+1].strip()
-            
+
             chapter_count += 1
             chapter_filename = f"chapter_{chapter_count:04d}.txt"
             with open(os.path.join(output_dir, chapter_filename), 'w', encoding='utf-8') as f:
                 f.write(f"{title}\n\n{content}")
-                
+
     return chapter_count
 
 if __name__ == "__main__":

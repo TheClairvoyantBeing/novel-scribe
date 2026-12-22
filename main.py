@@ -1,25 +1,16 @@
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 import json
 import os
 import re
 import shutil
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
+import typer
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
-import typer
 
-from bible.clusterer import BibleClusterer
-from bible.extractor import BibleExtractor
 from chunker.chunker import chunk_text, load_progress, save_progress
-from merger.merger import NovelMerger
-from parser.epub_parser import extract_epub_chapters
-from parser.pdf_parser import extract_pdf_chapters
-from rewriter.rewriter import NovelRewriter
-from utils.nvidia_client import NvidiaNIMClient
-from utils.vector_store import VectorStore
-from validator.validator import NovelValidator
 
 app = typer.Typer()
 console = Console()
@@ -72,8 +63,12 @@ def _run_ingestion(cfg: ProcessConfig, progress: dict) -> bool:
     """Stage 0: Parse EPUB or PDF chapters into raw text files."""
     console.print("[bold blue]Stage 0: Ingestion & Parsing[/bold blue]")
     if cfg.input_file.endswith(".epub"):
+        from parser.epub_parser import extract_epub_chapters
+
         count = extract_epub_chapters(cfg.input_file, cfg.raw_dir)
     elif cfg.input_file.endswith(".pdf"):
+        from parser.pdf_parser import extract_pdf_chapters
+
         count = extract_pdf_chapters(cfg.input_file, cfg.raw_dir)
     else:
         console.print("[red]Error: Unsupported file format. Use .epub or .pdf.[/red]")
@@ -99,7 +94,7 @@ def _run_chunking(cfg: ProcessConfig, progress: dict) -> None:
                 console.print(f"[yellow]Skipping chapter file without numeric index: {filename}[/yellow]")
                 bar.update(task, advance=1)
                 continue
-            with open(os.path.join(cfg.raw_dir, filename), "r", encoding="utf-8") as fh:
+            with open(os.path.join(cfg.raw_dir, filename), encoding="utf-8") as fh:
                 content = fh.read()
             all_chunks.extend(chunk_text(content, int(match.group(1)), cfg.chunk_size, cfg.overlap))
             bar.update(task, advance=1)
@@ -112,6 +107,11 @@ def _run_chunking(cfg: ProcessConfig, progress: dict) -> None:
 
 def _run_bible_generation(cfg: ProcessConfig, progress: dict) -> None:
     """Stage 2: Extract and cluster entities into a canonical Novel Bible."""
+    from bible.clusterer import BibleClusterer
+    from bible.extractor import BibleExtractor
+    from utils.nvidia_client import NvidiaNIMClient
+    from utils.vector_store import VectorStore
+
     console.print("[bold blue]Stage 2: Novel Bible Generation[/bold blue]")
     client = NvidiaNIMClient()
     raw_bible_data = BibleExtractor(client, console).extract_all_chunks(progress["chunks"])
@@ -126,10 +126,12 @@ def _run_bible_generation(cfg: ProcessConfig, progress: dict) -> None:
     progress["master_status"] = "bible_generated"
     save_progress(progress, cfg.progress_file)
     console.print(f"Bible generated and saved to {cfg.bible_path}")
-    console.print("[yellow]MANDATORY: Please review novel_bible.json and run 'python main.py confirm-bible' when ready.[/yellow]")
+    console.print(
+        "[yellow]MANDATORY: Please review novel_bible.json and run 'python main.py confirm-bible' when ready.[/yellow]"
+    )
 
 
-def _rewrite_single_chunk(chunk: dict, rewriter: NovelRewriter, rewritten_dir: str) -> bool:
+def _rewrite_single_chunk(chunk: dict, rewriter, rewritten_dir: str) -> bool:
     """Rewrite one chunk and persist its output file."""
     try:
         rewritten_text = rewriter.rewrite_chunk(chunk)
@@ -149,8 +151,12 @@ def _rewrite_single_chunk(chunk: dict, rewriter: NovelRewriter, rewritten_dir: s
 
 def _run_rewrite_pass(cfg: ProcessConfig, progress: dict) -> None:
     """Stage 3: Rewrite pending chunks in parallel against the confirmed Bible."""
+    from rewriter.rewriter import NovelRewriter
+    from utils.nvidia_client import NvidiaNIMClient
+    from utils.vector_store import VectorStore
+
     console.print("[bold blue]Stage 3: Rewrite Pass[/bold blue]")
-    with open(cfg.bible_path, "r", encoding="utf-8") as fh:
+    with open(cfg.bible_path, encoding="utf-8") as fh:
         bible = json.load(fh)
 
     sensitivity_config = "utils/sensitivity_config.json" if cfg.neutralize else None
@@ -183,8 +189,10 @@ def _run_rewrite_pass(cfg: ProcessConfig, progress: dict) -> None:
 
 def _run_validation_pass(cfg: ProcessConfig, progress: dict) -> None:
     """Stage 4: Validate terminology consistency across rewritten chunks."""
+    from validator.validator import NovelValidator
+
     console.print("[bold blue]Stage 4: Validation Pass[/bold blue]")
-    with open(cfg.bible_path, "r", encoding="utf-8") as fh:
+    with open(cfg.bible_path, encoding="utf-8") as fh:
         bible = json.load(fh)
 
     report_path = os.path.join(cfg.output_dir, "validation_report.txt")
@@ -197,6 +205,8 @@ def _run_validation_pass(cfg: ProcessConfig, progress: dict) -> None:
 def _run_merge_and_summary(cfg: ProcessConfig, progress: dict) -> None:
     """Stages 5-6: Merge chapters into TXT/PDF outputs and write summary.json."""
     if progress["master_status"] == "validation_done":
+        from merger.merger import NovelMerger
+
         console.print("[bold blue]Stage 5: Merge & Output[/bold blue]")
         out_txt = os.path.join(cfg.output_dir, "novel_cleaned.txt")
         out_pdf = os.path.join(cfg.output_dir, "novel_cleaned.pdf")
@@ -303,7 +313,7 @@ def env():
     console.print("[green]Created .env from .env.example[/green]")
     api_key = typer.prompt("Enter your NVIDIA API Key (optional, press Enter to skip)", default="", show_default=False)
     if api_key:
-        with open(".env", "r", encoding="utf-8") as fh:
+        with open(".env", encoding="utf-8") as fh:
             lines = fh.readlines()
         with open(".env", "w", encoding="utf-8") as fh:
             for line in lines:
@@ -318,6 +328,8 @@ def reindex(output_dir: str = typer.Option("output", "--output", "-o")):
     if not os.path.exists(bible_path):
         console.print(f"[red]Error: {bible_path} not found.[/red]")
         return
+
+    from utils.vector_store import VectorStore
 
     db_path = os.path.join(output_dir, "chroma_db")
     vs = VectorStore(db_path)

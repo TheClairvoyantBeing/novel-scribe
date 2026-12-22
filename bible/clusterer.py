@@ -1,7 +1,8 @@
 import numpy as np
 from sklearn.cluster import AgglomerativeClustering
-from sklearn.metrics.pairwise import cosine_similarity
+
 from utils.nvidia_client import NvidiaNIMClient
+
 
 class BibleClusterer:
     def __init__(self, client: NvidiaNIMClient):
@@ -17,7 +18,7 @@ class BibleClusterer:
 
         embeddings = self.client.get_embeddings(names)
         embeddings = np.array(embeddings)
-        
+
         # AgglomerativeClustering with cosine affinity
         clustering = AgglomerativeClustering(
             n_clusters=None,
@@ -25,15 +26,15 @@ class BibleClusterer:
             metric='cosine',
             linkage='average'
         )
-        
+
         labels = clustering.fit_predict(embeddings)
-        
+
         clusters = {}
         for idx, label in enumerate(labels):
             if label not in clusters:
                 clusters[label] = []
             clusters[label].append(names[idx])
-            
+
         return clusters
 
     def consolidate_bible(self, raw_bible_data):
@@ -46,26 +47,27 @@ class BibleClusterer:
             for char in chunk_res.get("characters", []):
                 all_chars.append(char["name"])
                 all_chars.extend(char.get("variants", []))
-        
-        # Deduplicate
-        all_chars = list(set(all_chars))
-        
+
+        # Deduplicate deterministically
+        all_chars = sorted(set(all_chars))
+
         # Cluster
         clusters = self.cluster_names(all_chars)
-        
+
         consolidated_chars = []
-        for label, variants in clusters.items():
-            # Pick the longest name as the potential canonical form (often the most complete)
-            canonical = max(variants, key=len)
+        for _label, variants in clusters.items():
+            # Pick the longest name deterministically, preferring spaced forms over hyphenated variants
+            sorted_variants = sorted(set(variants))
+            canonical = max(sorted_variants, key=lambda v: (len(v), " " in v, v))
             consolidated_chars.append({
                 "canonical": canonical,
-                "variants": sorted(list(set(variants)))
+                "variants": sorted_variants
             })
-            
+
         return {
             "characters": consolidated_chars,
             # Other fields (locations, sects etc.) would be similar
-            "locations": list(set([l for r in raw_bible_data for l in r.get("locations", [])])),
-            "ranks": list(set([rk for r in raw_bible_data for rk in r.get("ranks", [])])),
-            "sects": list(set([s for r in raw_bible_data for s in r.get("sects", [])]))
+            "locations": list({loc for r in raw_bible_data for loc in r.get("locations", [])}),
+            "ranks": list({rk for r in raw_bible_data for rk in r.get("ranks", [])}),
+            "sects": list({s for r in raw_bible_data for s in r.get("sects", [])})
         }

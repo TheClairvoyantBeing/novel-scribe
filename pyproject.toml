@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "novel-scribe"
-version = "0.1.0"
+version = "0.2.0"
 description = "Long-form web novel translation standardizer using Hybrid RAG and GLiNER validation"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -42,3 +42,6 @@ packages = ["bible", "chunker", "merger", "parser", "rewriter", "utils", "valida
 
 [tool.ruff]
 line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "S110"]

@@ -11,8 +11,8 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
 import zipfile
+from unittest.mock import patch
 
 
 def _import_with_stubs(module_name: str, stubs: dict):
@@ -192,7 +192,7 @@ class TestNovelScribePipeline(unittest.TestCase):
             count = pdf_mod.extract_pdf_chapters("dummy.pdf", out_dir)
             self.assertEqual(count, 3)
             self.assertTrue(os.path.exists(os.path.join(out_dir, "chapter_0001_preface.txt")))
-            with open(os.path.join(out_dir, "chapter_0002.txt"), "r", encoding="utf-8") as fh:
+            with open(os.path.join(out_dir, "chapter_0002.txt"), encoding="utf-8") as fh:
                 self.assertIn("Chapter 1", fh.read())
 
     def test_merger_module(self):
@@ -242,7 +242,7 @@ class TestNovelScribePipeline(unittest.TestCase):
                 os.path.join(tmpdir, "rewritten"), out_txt, out_pdf
             )
             self.assertEqual(count, 1)
-            with open(out_txt, "r", encoding="utf-8") as fh:
+            with open(out_txt, encoding="utf-8") as fh:
                 merged = fh.read()
             self.assertIn("Chapter 1", merged)
             self.assertIn("Lin Dong opened his eyes.", merged)
@@ -266,33 +266,98 @@ class TestNovelScribePipeline(unittest.TestCase):
         self.assertIn("Capital Citadel", text)
         self.assertIn("Great Solar Dynasty", text)
 
+    def test_chunk_text_rejects_invalid_bounds(self):
+        """Chunker must raise ValueError for invalid chunk_size or overlap bounds."""
+        from chunker.chunker import chunk_text
+
+        invalid_cases = [
+            (0, 0),
+            (-10, 0),
+            (10, -1),
+            (10, 10),
+            (10, 15),
+        ]
+        for size, overlap in invalid_cases:
+            with self.subTest(chunk_size=size, overlap=overlap):
+                with self.assertRaises(ValueError):
+                    chunk_text(self.sample_story, chapter_num=1, chunk_size=size, overlap=overlap)
+
+    def test_nvidia_client_backoff_retries_429_and_5xx(self):
+        """call_with_backoff retries HTTP 429/5xx with exponential backoff and respects Retry-After."""
+        stub_openai = types.ModuleType("openai")
+        stub_openai.OpenAI = object
+        client_mod = _import_with_stubs("utils.nvidia_client", {"openai": stub_openai})
+
+        class _HttpError(Exception):
+            def __init__(self, status_code, retry_after=None):
+                super().__init__(f"HTTP {status_code}")
+                self.status_code = status_code
+                headers = {"Retry-After": str(retry_after)} if retry_after is not None else {}
+                self.response = types.SimpleNamespace(status_code=status_code, headers=headers)
+
+        delays = []
+        attempts = {"count": 0}
+
+        def _flaky():
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise _HttpError(429, retry_after=2)
+            if attempts["count"] == 2:
+                raise _HttpError(503)
+            return "ok"
+
+        result = client_mod.call_with_backoff(
+            _flaky,
+            max_retries=3,
+            base_delay=1.0,
+            max_delay=8.0,
+            sleep_fn=delays.append,
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(attempts["count"], 3)
+        self.assertEqual(delays, [2.0, 2.0])
+
+        # Non-retryable 400 fails immediately without sleeping.
+        no_sleep = []
+        with self.assertRaises(_HttpError):
+            client_mod.call_with_backoff(
+                lambda: (_ for _ in ()).throw(_HttpError(400)),
+                max_retries=3,
+                sleep_fn=no_sleep.append,
+            )
+        self.assertEqual(no_sleep, [])
+
+        # Exhausting max_retries on repeated 429 re-raises the error.
+        exhaust_delays = []
+        with self.assertRaises(_HttpError):
+            client_mod.call_with_backoff(
+                lambda: (_ for _ in ()).throw(_HttpError(429)),
+                max_retries=2,
+                base_delay=1.0,
+                max_delay=4.0,
+                sleep_fn=exhaust_delays.append,
+            )
+        self.assertEqual(exhaust_delays, [1.0, 2.0])
+
     def test_rewriter_module_success_and_error_handling(self):
         """Import real NovelRewriter with mocked client and verify rewrite_chunk behavior."""
         stub_nvidia = types.ModuleType("utils.nvidia_client")
         stub_nvidia.NvidiaNIMClient = object
         rw_mod = _import_with_stubs("rewriter.rewriter", {"utils.nvidia_client": stub_nvidia})
 
-        msg = types.SimpleNamespace(content="Rewritten chapter text.")
-        resp = types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])
+        captured_prompts = []
+        ns = types.SimpleNamespace
+        resp = ns(choices=[ns(message=ns(content="Rewritten chapter text."))])
 
-        class _OkClient:
-            def __init__(self):
-                self.client = types.SimpleNamespace(
-                    chat=types.SimpleNamespace(
-                        completions=types.SimpleNamespace(create=lambda **kw: resp)
-                    )
-                )
+        def _make_client(fn):
+            return ns(client=ns(chat=ns(completions=ns(create=fn))))
 
-        class _FailClient:
-            def __init__(self):
-                def _boom(**kw):
-                    raise RuntimeError("API unavailable")
+        def _ok(**kw):
+            captured_prompts.append(kw["messages"][1]["content"])
+            return resp
 
-                self.client = types.SimpleNamespace(
-                    chat=types.SimpleNamespace(
-                        completions=types.SimpleNamespace(create=_boom)
-                    )
-                )
+        def _boom(**kw):
+            raise RuntimeError("API unavailable")
 
         bible = {
             "characters": [{"canonical": "Lin Dong", "variants": ["Lin-Dong"]}],
@@ -302,19 +367,18 @@ class TestNovelScribePipeline(unittest.TestCase):
         chunk = {"chunk_index": 0, "token_count": 20, "content": "Lin Dong visited Qingyang Town."}
 
         console_ok = _ConsoleStub()
-        rw_ok = rw_mod.NovelRewriter(_OkClient(), bible, console_ok)
+        rw_ok = rw_mod.NovelRewriter(_make_client(_ok), bible, console_ok)
         self.assertEqual(
             rw_ok.search_keywords_local(chunk["content"]),
-            [
-                "Character: Lin Dong (Variants: Lin-Dong)",
-                "Location: Qingyang Town",
-            ],
+            ["Character: Lin Dong (Variants: Lin-Dong)", "Location: Qingyang Town"],
         )
         self.assertEqual(rw_ok.rewrite_chunk(chunk), "Rewritten chapter text.")
+        self.assertEqual(len(captured_prompts), 1)
+        self.assertIn("<source_chapter>\nLin Dong visited Qingyang Town.\n</source_chapter>", captured_prompts[0])
         self.assertEqual(console_ok.messages, [])
 
         console_err = _ConsoleStub()
-        rw_err = rw_mod.NovelRewriter(_FailClient(), bible, console_err)
+        rw_err = rw_mod.NovelRewriter(_make_client(_boom), bible, console_err)
         self.assertIsNone(rw_err.rewrite_chunk(chunk))
         self.assertEqual(len(console_err.messages), 1)
         self.assertIn("API unavailable", console_err.messages[0])
